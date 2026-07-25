@@ -11,5 +11,5 @@ import ArgumentParser
 struct AudioRec: AsyncParsableCommand {
 
     /// Tool name, abstract, version, and subcommand list shown in help output.
-    static let configuration = CommandConfiguration(commandName: "audiorec", abstract: "Record macOS system audio and microphone to separate tracks using ScreenCaptureKit.", version: "1.0.0", subcommands: [RecordCommand.self, DevicesCommand.self, PermissionsCommand.self])
+    static let configuration = CommandConfiguration(commandName: "audiorec", abstract: "Record macOS system audio and microphone to separate tracks using ScreenCaptureKit.", version: "1.0.0", subcommands: [RecordCommand.self, MixCommand.self, DevicesCommand.self, PermissionsCommand.self])
 }

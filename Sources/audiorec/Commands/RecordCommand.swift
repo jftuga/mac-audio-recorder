@@ -75,6 +75,10 @@ struct RecordCommand: AsyncParsableCommand {
     @Option(name: .customLong("system-gain"), help: "Linear gain applied to the system track during mixdown only.")
     var systemGain: Float = 1.0
 
+    /// Strength of speaker bleed attenuation applied during mixdown.
+    @Option(name: .customLong("reduce-bleed"), help: "During mixdown only, attenuate system audio picked up by the microphone: light, normal, or aggressive.")
+    var reduceBleed: BleedStrength?
+
     /// Suppresses periodic progress output.
     @Flag(help: "Suppress progress output.")
     var quiet = false
@@ -91,6 +95,9 @@ struct RecordCommand: AsyncParsableCommand {
         }
         if !mix && (microphoneGain != 1.0 || systemGain != 1.0) {
             throw ValidationError("--mic-gain and --system-gain only apply during mixdown; add --mix.")
+        }
+        if !mix && reduceBleed != nil {
+            throw ValidationError("--reduce-bleed only applies during mixdown; add --mix.")
         }
         if microphoneGain <= 0 || systemGain <= 0 {
             throw ValidationError("Gains must be greater than zero.")
@@ -221,9 +228,11 @@ struct RecordCommand: AsyncParsableCommand {
         }
         let mixURL = outputDirectory.appendingPathComponent("\(baseName)-mix.m4a")
         do {
-            let processor = MixdownProcessor()
-            _ = try processor.mix(systemTrackURL: systemSummary.url, microphoneTrackURL: microphoneSummary.url, outputURL: mixURL, systemGain: systemGain, microphoneGain: microphoneGain)
-            print("Wrote mix: \(mixURL.path)")
+            let outcome = try MixdownCoordinator().mix(systemTrackURL: systemSummary.url, microphoneTrackURL: microphoneSummary.url, outputURL: mixURL, systemGain: systemGain, microphoneGain: microphoneGain, reduceBleed: reduceBleed)
+            if let reduction = outcome.bleedReduction, !quiet {
+                print(reduction.summary)
+            }
+            print("Wrote mix: \(outcome.outputURL.path)")
         } catch {
             FileHandle.standardError.write(Data("audiorec: mixdown failed: \(error)\n".utf8))
         }
