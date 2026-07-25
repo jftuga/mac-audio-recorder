@@ -1,5 +1,5 @@
 // swift-tools-version: 6.3
-// Package manifest for the macos-audio-recorder project, producing the audiorec
+// Package manifest for the mac-audio-recorder project, producing the audiorec
 // executable. The linker settings embed Resources/Info.plist into the binary's
 // __TEXT,__info_plist section so TCC can attribute permission grants to this
 // binary rather than to the invoking terminal. Build from the package root.
@@ -7,7 +7,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "macos-audio-recorder",
+    name: "mac-audio-recorder",
     platforms: [
         .macOS(.v15)
     ],

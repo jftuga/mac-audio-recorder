@@ -9,8 +9,8 @@ without installing any virtual audio driver.
 
 ## Project Identity
 
-- Repository and project name: `macos-audio-recorder`
-- Swift package name: `macos-audio-recorder`
+- Repository and project name: `mac-audio-recorder`
+- Swift package name: `mac-audio-recorder`
 - Executable product name: `audiorec`
 
 The repository name is descriptive for discoverability; the binary is short for
@@ -252,7 +252,7 @@ README opening paragraph.
 ### Repository name
 
 ```
-macos-audio-recorder
+mac-audio-recorder
 ```
 
 ### Description

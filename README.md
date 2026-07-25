@@ -1,4 +1,4 @@
-# macos-audio-recorder
+# mac-audio-recorder
 
 Swift CLI that records macOS system audio and microphone to separate tracks using ScreenCaptureKit. No virtual audio driver, no aggregate device.
 
