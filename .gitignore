@@ -1,0 +1,23 @@
+# Swift Package Manager
+/.build/
+/Packages/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+
+# macOS
+.DS_Store
+
+# Editor and shell backup files
+.??*~
+*~
+*.swp
+
+# Recorded output and mixdowns
+*.caf
+*.m4a
+
+# Generated pull request text
+PR.md
