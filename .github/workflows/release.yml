@@ -11,6 +11,8 @@ permissions:
 
 env:
   APP_NAME: mac-audio-recorder
+  BIN_NAME: audiorec
+  BIN_PATH: .build/release/audiorec
 
 jobs:
   build:
@@ -23,7 +25,7 @@ jobs:
         run: make
 
       - name: Verify binary
-        run: ./${APP_NAME} -v
+        run: ${BIN_PATH} --version
 
       - name: Get version
         id: version
@@ -38,7 +40,7 @@ jobs:
         run: |
           DIR="${APP_NAME}_${{ steps.version.outputs.version }}"
           mkdir "$DIR"
-          cp "${APP_NAME}" LICENSE README.md "$DIR/"
+          cp "${BIN_PATH}" LICENSE README.md "$DIR/"
           tar -cJf "${DIR}.tar.xz" "$DIR"
           shasum -a 256 "${DIR}.tar.xz" > "${DIR}.tar.xz.sha256"
 
@@ -76,13 +78,13 @@ jobs:
                 sha256 "${SHA256}"
 
                 define_method(:install) do
-                  bin.install "${APP_NAME}"
+                  bin.install "${BIN_NAME}"
                 end
               end
             end
 
             test do
-              system "#{bin}/${APP_NAME} --version"
+              system "#{bin}/${BIN_NAME} --version"
             end
           end
           EOFORMULA
