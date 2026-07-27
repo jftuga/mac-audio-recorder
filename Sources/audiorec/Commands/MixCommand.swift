@@ -2,7 +2,9 @@
 // The mix subcommand: combines two already-finalized track files into one m4a,
 // with optional gain changes and speaker bleed reduction. It exists so a mix can
 // be produced or reproduced after the fact, with different settings, without
-// re-recording. The mixdown itself is shared with "record --mix".
+// re-recording. The mixdown itself is shared with "record --mix". The tracks'
+// relative start times come from the sidecar the record command wrote, or from
+// --mic-offset-ms when there is none.
 
 import ArgumentParser
 import Foundation
@@ -43,23 +45,43 @@ struct MixCommand: AsyncParsableCommand {
     @Option(name: .customLong("reduce-bleed"), help: "Attenuate system audio picked up by the microphone: light, normal, or aggressive.")
     var reduceBleed: BleedStrength?
 
-    /// Validates paths and gains at the CLI boundary.
+    /// How much later the microphone track started than the system track, in milliseconds.
+    ///
+    /// A negative value must be written as --mic-offset-ms=-80; with a space
+    /// the parser reads the minus sign as the start of another option, so the
+    /// help text spells the equals form out.
+    @Option(name: .customLong("mic-offset-ms"), help: "How much later the mic track started than the system track, in milliseconds. Write a negative value as --mic-offset-ms=-80. Default: read from the recording's -tracks.json sidecar, or 0.")
+    var microphoneOffsetMilliseconds: Double?
+
+    /// Allows an existing output file to be overwritten.
+    @Flag(help: "Overwrite the output file if it already exists.")
+    var force = false
+
+    /// Validates paths, gains, and the output location at the CLI boundary.
     ///
     /// - Throws: ValidationError describing the first problem found.
     func validate() throws {
-        if microphoneGain <= 0 || systemGain <= 0 {
-            throw ValidationError("Gains must be greater than zero.")
+        try GainValidator.validate(systemGain: systemGain, microphoneGain: microphoneGain)
+        if let microphoneOffsetMilliseconds, !microphoneOffsetMilliseconds.isFinite {
+            throw ValidationError("--mic-offset-ms must be a finite number of milliseconds.")
         }
         for path in [systemTrack, microphoneTrack] {
             guard FileManager.default.isReadableFile(atPath: path) else {
                 throw ValidationError("Cannot read track file: \(path)")
             }
         }
-        let outputPath = makeOutputURL().standardizedFileURL.path
+        let outputURL = makeOutputURL()
+        guard outputURL.pathExtension.lowercased() == "m4a" else {
+            throw ValidationError("The output file must have an .m4a extension; the mix is always AAC in an MPEG-4 container.")
+        }
+        let outputPath = outputURL.standardizedFileURL.path
         for path in [systemTrack, microphoneTrack] {
             guard URL(fileURLWithPath: path).standardizedFileURL.path != outputPath else {
                 throw ValidationError("The output file would overwrite an input track: \(outputPath)")
             }
+        }
+        if !force && FileManager.default.fileExists(atPath: outputPath) {
+            throw ValidationError("The output file already exists: \(outputPath); choose another --output or pass --force.")
         }
     }
 
@@ -67,11 +89,40 @@ struct MixCommand: AsyncParsableCommand {
     ///
     /// - Throws: BleedReductionError, MixdownError, or an underlying AVFoundation or file system error.
     func run() async throws {
-        let outcome = try MixdownCoordinator().mix(systemTrackURL: URL(fileURLWithPath: systemTrack), microphoneTrackURL: URL(fileURLWithPath: microphoneTrack), outputURL: makeOutputURL(), systemGain: systemGain, microphoneGain: microphoneGain, reduceBleed: reduceBleed)
+        let systemURL = URL(fileURLWithPath: systemTrack)
+        let offsets = resolveStartOffsets(systemTrackURL: systemURL)
+        let outcome = try MixdownCoordinator().mix(systemTrackURL: systemURL, microphoneTrackURL: URL(fileURLWithPath: microphoneTrack), outputURL: makeOutputURL(), systemGain: systemGain, microphoneGain: microphoneGain, reduceBleed: reduceBleed, systemStartOffset: offsets.system, microphoneStartOffset: offsets.microphone)
         if let reduction = outcome.bleedReduction {
             print(reduction.summary)
         }
+        if let warning = outcome.clippingWarning {
+            FileHandle.standardError.write(Data((warning + "\n").utf8))
+        }
         print("Wrote mix: \(outcome.outputURL.path)")
+    }
+
+    /// Determines where each track sits on the shared timeline.
+    ///
+    /// An explicit --mic-offset-ms wins; otherwise the sidecar the record
+    /// command wrote is used. With neither, both tracks are assumed to start
+    /// together, which is how recordings made before sidecars existed behave.
+    ///
+    /// Only the difference between the two tracks matters, so a negative option
+    /// value is expressed by delaying the system track rather than by giving
+    /// the microphone a negative offset.
+    ///
+    /// - Parameter systemTrackURL: Location of the system audio track, used to find the sidecar.
+    /// - Returns: The system and microphone start offsets in seconds, both non-negative.
+    private func resolveStartOffsets(systemTrackURL: URL) -> (system: Double, microphone: Double) {
+        if let microphoneOffsetMilliseconds {
+            let gap = microphoneOffsetMilliseconds / 1000
+            return gap >= 0 ? (0, gap) : (-gap, 0)
+        }
+        guard let manifest = TrackManifest.read(forSystemTrack: systemTrackURL) else {
+            FileHandle.standardError.write(Data("audiorec: no track manifest found beside \(systemTrackURL.lastPathComponent); assuming both tracks start together. Pass --mic-offset-ms if they do not.\n".utf8))
+            return (0, 0)
+        }
+        return (manifest.system.startOffsetSeconds, manifest.microphone.startOffsetSeconds)
     }
 
     /// Resolves the output location, deriving it from the system track when --output is absent.

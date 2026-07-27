@@ -5,6 +5,11 @@
 // cancellation, so it removes the doubling artifact where only the far end is
 // speaking and relies on masking during double-talk. It writes a processed copy
 // of the microphone track and never modifies the captured track files.
+//
+// Every window index here is a position on a timeline shared by both tracks
+// rather than an offset into either file, because the two tracks rarely start
+// at the same instant and comparing their envelopes only means something once
+// they agree about when time zero was.
 
 import AVFAudio
 import Accelerate
@@ -138,17 +143,19 @@ struct BleedReducer {
     ///   - microphoneTrackURL: Finalized microphone track to process.
     ///   - strength: How hard to attenuate detected bleed.
     ///   - outputURL: Location for the processed microphone track.
+    ///   - systemStartOffset: Where the system track begins on the shared timeline, in seconds.
+    ///   - microphoneStartOffset: Where the microphone track begins on the shared timeline, in seconds.
     /// - Returns: A result describing what was found and what should be mixed.
     /// - Throws: BleedReductionError or an AVFoundation error when reading or writing fails.
-    func reduceBleed(systemTrackURL: URL, microphoneTrackURL: URL, strength: BleedStrength, outputURL: URL) throws -> BleedReductionResult {
+    func reduceBleed(systemTrackURL: URL, microphoneTrackURL: URL, strength: BleedStrength, outputURL: URL, systemStartOffset: Double, microphoneStartOffset: Double) throws -> BleedReductionResult {
         let systemFile = try AVAudioFile(forReading: systemTrackURL)
         let microphoneFile = try AVAudioFile(forReading: microphoneTrackURL)
-        let windowCount = max(Self.windowCount(for: systemFile), Self.windowCount(for: microphoneFile))
+        let windowCount = max(Self.windowCount(for: systemFile, startOffset: systemStartOffset), Self.windowCount(for: microphoneFile, startOffset: microphoneStartOffset))
         guard windowCount > 1 else {
             return BleedReductionResult(processedMicrophoneURL: nil, bleedDetected: false, envelopeCorrelation: 0, attenuatedWindowFraction: 0)
         }
-        let systemLevels = try envelope(of: systemFile, windowCount: windowCount)
-        let microphoneEnvelope = smooth(try envelope(of: microphoneFile, windowCount: windowCount))
+        let systemLevels = try envelope(of: systemFile, windowCount: windowCount, startOffset: systemStartOffset)
+        let microphoneEnvelope = smooth(try envelope(of: microphoneFile, windowCount: windowCount, startOffset: microphoneStartOffset))
         let correlation = logCorrelation(smooth(systemLevels), microphoneEnvelope)
         guard correlation >= Self.correlationThreshold else {
             return BleedReductionResult(processedMicrophoneURL: nil, bleedDetected: false, envelopeCorrelation: correlation, attenuatedWindowFraction: 0)
@@ -159,21 +166,25 @@ struct BleedReducer {
         }
         let gains = computeGains(reference: referenceEnvelope, microphone: microphoneEnvelope, coupling: coupling, strength: strength)
         let attenuatedFraction = Double(gains.count { $0 < 1 }) / Double(gains.count)
-        try applyGains(gains, from: microphoneTrackURL, to: outputURL)
+        try applyGains(gains, from: microphoneTrackURL, to: outputURL, startOffset: microphoneStartOffset)
         return BleedReductionResult(processedMicrophoneURL: outputURL, bleedDetected: true, envelopeCorrelation: correlation, attenuatedWindowFraction: attenuatedFraction)
     }
 
     /// Measures the per-window root mean square level of a track.
     ///
-    /// Window boundaries are computed from time rather than a fixed frame count
-    /// so the two tracks stay aligned even when their sample rates differ.
+    /// Window boundaries are computed from time on a timeline shared by both
+    /// tracks rather than from a fixed frame count, so the two envelopes stay
+    /// aligned even when the tracks differ in sample rate or in when they
+    /// started. Windows that fall entirely before the track's own start yield a
+    /// zero frame count and are left silent.
     ///
     /// - Parameters:
     ///   - file: The track to analyze, read from the beginning.
     ///   - windowCount: Number of windows to produce; windows past the end read as silence.
+    ///   - startOffset: Where this track begins on the shared timeline, in seconds.
     /// - Returns: One linear level per window.
     /// - Throws: BleedReductionError.bufferAllocationFailed or an AVFoundation read error.
-    private func envelope(of file: AVAudioFile, windowCount: Int) throws -> [Float] {
+    private func envelope(of file: AVAudioFile, windowCount: Int, startOffset: Double) throws -> [Float] {
         let format = file.processingFormat
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: Self.maximumWindowFrames(sampleRate: format.sampleRate)) else {
             throw BleedReductionError.bufferAllocationFailed
@@ -181,9 +192,9 @@ struct BleedReducer {
         var levels = [Float](repeating: 0, count: windowCount)
         var previousBoundary: AVAudioFramePosition = 0
         for index in 0..<windowCount {
-            let boundary = min(Self.frameBoundary(afterWindow: index, sampleRate: format.sampleRate), file.length)
+            let boundary = min(Self.frameBoundary(afterWindow: index, sampleRate: format.sampleRate, startOffset: startOffset), file.length)
             let frameCount = boundary - previousBoundary
-            previousBoundary = boundary
+            previousBoundary = max(previousBoundary, boundary)
             guard frameCount > 0 else { continue }
             try file.read(into: buffer, frameCount: AVAudioFrameCount(frameCount))
             levels[index] = Self.rootMeanSquare(of: buffer)
@@ -284,8 +295,9 @@ struct BleedReducer {
     ///   - gains: One linear gain per analysis window.
     ///   - sourceURL: The microphone track to read.
     ///   - outputURL: Destination for the processed track.
+    ///   - startOffset: Where the microphone track begins on the shared timeline, in seconds.
     /// - Throws: BleedReductionError.bufferAllocationFailed or an AVFoundation read or write error.
-    private func applyGains(_ gains: [Float], from sourceURL: URL, to outputURL: URL) throws {
+    private func applyGains(_ gains: [Float], from sourceURL: URL, to outputURL: URL, startOffset: Double) throws {
         let file = try AVAudioFile(forReading: sourceURL)
         let format = file.processingFormat
         let channelCount = Int(format.channelCount)
@@ -298,9 +310,9 @@ struct BleedReducer {
         var previousGain: Float = 1
         var previousBoundary: AVAudioFramePosition = 0
         for index in gains.indices {
-            let boundary = min(Self.frameBoundary(afterWindow: index, sampleRate: format.sampleRate), file.length)
+            let boundary = min(Self.frameBoundary(afterWindow: index, sampleRate: format.sampleRate, startOffset: startOffset), file.length)
             let frameCount = boundary - previousBoundary
-            previousBoundary = boundary
+            previousBoundary = max(previousBoundary, boundary)
             guard frameCount > 0 else { continue }
             try file.read(into: buffer, frameCount: AVAudioFrameCount(frameCount))
             guard buffer.frameLength > 0 else { break }
@@ -319,23 +331,32 @@ struct BleedReducer {
         outputFile.close()
     }
 
-    /// Counts the analysis windows a track spans.
-    ///
-    /// - Parameter file: The track to measure.
-    /// - Returns: The number of windows covering the track's duration.
-    private static func windowCount(for file: AVAudioFile) -> Int {
-        let duration = Double(file.length) / file.processingFormat.sampleRate
-        return Int((duration / Self.windowDuration).rounded(.up))
-    }
-
-    /// Computes the frame index one past the end of a window.
+    /// Counts the analysis windows a track spans on the shared timeline.
     ///
     /// - Parameters:
-    ///   - window: Zero-based window index.
+    ///   - file: The track to measure.
+    ///   - startOffset: Where the track begins on the shared timeline, in seconds.
+    /// - Returns: The number of windows from the timeline origin to the track's end.
+    private static func windowCount(for file: AVAudioFile, startOffset: Double) -> Int {
+        let duration = Double(file.length) / file.processingFormat.sampleRate
+        return Int(((startOffset + duration) / Self.windowDuration).rounded(.up))
+    }
+
+    /// Computes the frame index one past the end of a window, in the track's own frames.
+    ///
+    /// Window indices are positions on the timeline shared by both tracks, so a
+    /// track that starts late has its own frame zero at `startOffset`. Windows
+    /// entirely before that point map to 0, which the callers read as "this
+    /// track has no frames here".
+    ///
+    /// - Parameters:
+    ///   - window: Zero-based window index on the shared timeline.
     ///   - sampleRate: Sample rate of the track in hertz.
-    /// - Returns: The exclusive upper frame boundary of that window.
-    private static func frameBoundary(afterWindow window: Int, sampleRate: Double) -> AVAudioFramePosition {
-        AVAudioFramePosition((Double(window + 1) * Self.windowDuration * sampleRate).rounded())
+    ///   - startOffset: Where the track begins on the shared timeline, in seconds.
+    /// - Returns: The exclusive upper frame boundary of that window, never negative.
+    private static func frameBoundary(afterWindow window: Int, sampleRate: Double, startOffset: Double) -> AVAudioFramePosition {
+        let seconds = Double(window + 1) * Self.windowDuration - startOffset
+        return max(0, AVAudioFramePosition((seconds * sampleRate).rounded()))
     }
 
     /// Computes a frame capacity large enough for any single window.

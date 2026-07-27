@@ -2,7 +2,10 @@
 // The record subcommand: validates flags, checks permissions, builds the
 // capture pipeline, and runs until a signal, the optional duration, or a
 // stream error stops it. Tracks are always written separately; the optional
-// mixdown runs as a discrete step after the track files are finalized.
+// mixdown runs as a discrete step after the track files are finalized. Once
+// both tracks are closed their first-frame timestamps are compared to work out
+// how far apart they started, which is recorded in a sidecar so a later mix can
+// line them up again.
 
 import ArgumentParser
 import AVFoundation
@@ -18,6 +21,9 @@ enum RecordingError: Error, CustomStringConvertible {
     /// Microphone authorization is missing.
     case microphoneNotAuthorized
 
+    /// Output files already exist at the chosen basename; contains their names.
+    case outputExists([String])
+
     /// Human-readable description of the failure.
     var description: String {
         switch self {
@@ -25,6 +31,8 @@ enum RecordingError: Error, CustomStringConvertible {
             return "Screen Recording permission is not granted; run \"audiorec permissions\" once from a local session"
         case .microphoneNotAuthorized:
             return "Microphone permission is not granted; run \"audiorec permissions\" once from a local session"
+        case .outputExists(let names):
+            return "refusing to overwrite an earlier recording: \(names.joined(separator: ", ")); choose another --name or pass --force"
         }
     }
 }
@@ -34,6 +42,13 @@ struct RecordCommand: AsyncParsableCommand {
 
     /// Subcommand name and abstract shown in help output.
     static let configuration = CommandConfiguration(commandName: "record", abstract: "Record system audio and microphone to separate track files.")
+
+    /// Largest believable gap between the two tracks' first frames, in seconds.
+    ///
+    /// A microphone typically starts delivering a fraction of a second after
+    /// system audio. Anything beyond this is treated as evidence that the two
+    /// timestamps cannot be compared rather than as a real head start.
+    private static let maximumPlausibleStartGap = 5.0
 
     /// Output directory; defaults to the current working directory.
     @Option(help: "Output directory. Default: current working directory.")
@@ -79,6 +94,10 @@ struct RecordCommand: AsyncParsableCommand {
     @Option(name: .customLong("reduce-bleed"), help: "During mixdown only, attenuate system audio picked up by the microphone: light, normal, or aggressive.")
     var reduceBleed: BleedStrength?
 
+    /// Allows an earlier recording at the same basename to be overwritten.
+    @Flag(help: "Overwrite existing output files at the chosen basename.")
+    var force = false
+
     /// Suppresses periodic progress output.
     @Flag(help: "Suppress progress output.")
     var quiet = false
@@ -99,9 +118,7 @@ struct RecordCommand: AsyncParsableCommand {
         if !mix && reduceBleed != nil {
             throw ValidationError("--reduce-bleed only applies during mixdown; add --mix.")
         }
-        if microphoneGain <= 0 || systemGain <= 0 {
-            throw ValidationError("Gains must be greater than zero.")
-        }
+        try GainValidator.validate(systemGain: systemGain, microphoneGain: microphoneGain)
         if let duration, duration <= 0 {
             throw ValidationError("--duration must be greater than zero.")
         }
@@ -134,6 +151,9 @@ struct RecordCommand: AsyncParsableCommand {
         let outputDirectory = URL(fileURLWithPath: output ?? FileManager.default.currentDirectoryPath, isDirectory: true)
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         let baseName = name ?? Self.timestampName()
+        if !force {
+            try checkForExistingOutput(directory: outputDirectory, baseName: baseName, capturesSystem: capturesSystem, capturesMicrophone: capturesMicrophone)
+        }
         let systemMeter = LevelMeter()
         let microphoneMeter = LevelMeter()
         let systemWriter = capturesSystem ? AudioTrackWriter(url: outputDirectory.appendingPathComponent("\(baseName)-system.caf"), meter: systemMeter) : nil
@@ -158,6 +178,9 @@ struct RecordCommand: AsyncParsableCommand {
             durationTask = Task { try? await Task.sleep(for: .seconds(duration)); stopContinuation.yield(.durationElapsed) }
         }
         let progressTask = quiet ? nil : Self.makeProgressTask(systemMeter: capturesSystem ? systemMeter : nil, microphoneMeter: capturesMicrophone ? microphoneMeter : nil, startDate: startDate)
+        // The loop below always assigns before it breaks, and nothing finishes
+        // the stream, so this initial value only exists to satisfy definite
+        // initialization; it is never the reason capture actually stopped.
         var stopReason = RecordingStopReason.durationElapsed
         for await reason in stopStream {
             stopReason = reason
@@ -165,18 +188,94 @@ struct RecordCommand: AsyncParsableCommand {
         }
         progressTask?.cancel()
         durationTask?.cancel()
-        signalHandler.cancel()
         await session.stop()
         let systemSummary = systemWriter?.finalize()
         let microphoneSummary = microphoneWriter?.finalize()
+        // Only now is it safe to stop absorbing signals: the track files are
+        // closed, so a second Ctrl-C can no longer truncate them, and the user
+        // regains the ability to abort a long mixdown.
+        signalHandler.cancel()
         report(summary: systemSummary, label: "system")
         report(summary: microphoneSummary, label: "mic")
+        let offsets = Self.startOffsets(systemSummary: systemSummary, microphoneSummary: microphoneSummary)
+        writeManifest(systemSummary: systemSummary, microphoneSummary: microphoneSummary, offsets: offsets, directory: outputDirectory, baseName: baseName)
         if mix {
-            runMixdown(systemSummary: systemSummary, microphoneSummary: microphoneSummary, outputDirectory: outputDirectory, baseName: baseName)
+            runMixdown(systemSummary: systemSummary, microphoneSummary: microphoneSummary, offsets: offsets, outputDirectory: outputDirectory, baseName: baseName)
         }
         if case .streamError(let error) = stopReason {
             FileHandle.standardError.write(Data("audiorec: stream stopped unexpectedly: \(error.localizedDescription)\n".utf8))
             throw ExitCode(1)
+        }
+    }
+
+    /// Refuses to start when files from an earlier recording sit at this basename.
+    ///
+    /// Checked here rather than in validate() because the default basename is
+    /// derived from the clock and is therefore unknown until the run begins.
+    ///
+    /// - Parameters:
+    ///   - directory: Directory that will receive the output files.
+    ///   - baseName: Basename shared by every output file.
+    ///   - capturesSystem: Whether a system track will be written.
+    ///   - capturesMicrophone: Whether a microphone track will be written.
+    /// - Throws: RecordingError.outputExists listing the files that are in the way.
+    private func checkForExistingOutput(directory: URL, baseName: String, capturesSystem: Bool, capturesMicrophone: Bool) throws {
+        var candidates: [String] = []
+        if capturesSystem { candidates.append("\(baseName)-system.caf") }
+        if capturesMicrophone { candidates.append("\(baseName)-mic.caf") }
+        if mix {
+            candidates.append("\(baseName)-mix.m4a")
+        }
+        if capturesSystem && capturesMicrophone {
+            candidates.append(baseName + TrackManifest.fileSuffix)
+        }
+        let existing = candidates.filter { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        guard existing.isEmpty else {
+            throw RecordingError.outputExists(existing)
+        }
+    }
+
+    /// Places the two tracks on a shared timeline from their first-frame timestamps.
+    ///
+    /// The earlier track anchors the timeline at zero and the other carries the
+    /// gap between them. A gap that is negative, not finite, or implausibly
+    /// large means the two timestamps were not comparable, in which case both
+    /// offsets stay at zero: a wrong shift is worse than no shift.
+    ///
+    /// - Parameters:
+    ///   - systemSummary: Finalized system track summary, or nil when that track was disabled.
+    ///   - microphoneSummary: Finalized microphone track summary, or nil when that track was disabled.
+    /// - Returns: The system and microphone start offsets in seconds, both zero when unknown.
+    private static func startOffsets(systemSummary: TrackSummary?, microphoneSummary: TrackSummary?) -> (system: Double, microphone: Double) {
+        guard let systemStart = systemSummary?.firstPresentationSeconds, let microphoneStart = microphoneSummary?.firstPresentationSeconds else {
+            return (0, 0)
+        }
+        let gap = microphoneStart - systemStart
+        guard gap.isFinite, abs(gap) <= Self.maximumPlausibleStartGap else {
+            FileHandle.standardError.write(Data("audiorec: the two tracks' first timestamps differ by \(String(format: "%.3f", gap)) s, which is not plausible; mixing them without alignment.\n".utf8))
+            return (0, 0)
+        }
+        return gap >= 0 ? (0, gap) : (-gap, 0)
+    }
+
+    /// Writes the sidecar recording the tracks' positions on the shared timeline.
+    ///
+    /// Failures are reported but not fatal; the track files are the primary
+    /// output and mixing without a sidecar still works.
+    ///
+    /// - Parameters:
+    ///   - systemSummary: Finalized system track summary.
+    ///   - microphoneSummary: Finalized microphone track summary.
+    ///   - offsets: Start offsets from startOffsets(systemSummary:microphoneSummary:).
+    ///   - directory: Directory holding the track files.
+    ///   - baseName: Basename shared with the track files.
+    private func writeManifest(systemSummary: TrackSummary?, microphoneSummary: TrackSummary?, offsets: (system: Double, microphone: Double), directory: URL, baseName: String) {
+        guard let systemSummary, let microphoneSummary, systemSummary.framesWritten > 0, microphoneSummary.framesWritten > 0 else { return }
+        let manifest = TrackManifest(systemURL: systemSummary.url, systemStartOffset: offsets.system, microphoneURL: microphoneSummary.url, microphoneStartOffset: offsets.microphone)
+        do {
+            try manifest.write(to: directory.appendingPathComponent(baseName + TrackManifest.fileSuffix))
+        } catch {
+            FileHandle.standardError.write(Data("audiorec: could not write the track manifest: \(error.localizedDescription)\n".utf8))
         }
     }
 
@@ -194,7 +293,13 @@ struct RecordCommand: AsyncParsableCommand {
         }
     }
 
-    /// Prints where a finalized track landed, or that no audio arrived for it.
+    /// Prints where a finalized track landed, or why nothing usable came of it.
+    ///
+    /// An empty track has two causes that look identical in the frame count but
+    /// not on disk: no buffer ever arrived, in which case the writer never
+    /// opened a file, or the very first write failed, which leaves an empty
+    /// file behind. Saying "no file was written" in the second case contradicts
+    /// the failure already reported on stderr, so the file is checked.
     ///
     /// - Parameters:
     ///   - summary: The finalized track summary, or nil when the track was disabled.
@@ -206,6 +311,8 @@ struct RecordCommand: AsyncParsableCommand {
         }
         if summary.framesWritten > 0 {
             print("Wrote \(label) track: \(summary.url.path) (\(String(format: "%.1f", summary.duration)) s)")
+        } else if FileManager.default.fileExists(atPath: summary.url.path) {
+            print("No audio was written to the \(label) track; \(summary.url.path) is empty.")
         } else {
             print("No audio arrived for the \(label) track; no file was written.")
         }
@@ -219,18 +326,22 @@ struct RecordCommand: AsyncParsableCommand {
     /// - Parameters:
     ///   - systemSummary: Finalized system track summary.
     ///   - microphoneSummary: Finalized microphone track summary.
+    ///   - offsets: Start offsets placing the two tracks on a shared timeline.
     ///   - outputDirectory: Directory receiving the mix file.
     ///   - baseName: Basename shared with the track files.
-    private func runMixdown(systemSummary: TrackSummary?, microphoneSummary: TrackSummary?, outputDirectory: URL, baseName: String) {
+    private func runMixdown(systemSummary: TrackSummary?, microphoneSummary: TrackSummary?, offsets: (system: Double, microphone: Double), outputDirectory: URL, baseName: String) {
         guard let systemSummary, let microphoneSummary, systemSummary.framesWritten > 0, microphoneSummary.framesWritten > 0 else {
             FileHandle.standardError.write(Data("audiorec: skipping mixdown because a track is empty.\n".utf8))
             return
         }
         let mixURL = outputDirectory.appendingPathComponent("\(baseName)-mix.m4a")
         do {
-            let outcome = try MixdownCoordinator().mix(systemTrackURL: systemSummary.url, microphoneTrackURL: microphoneSummary.url, outputURL: mixURL, systemGain: systemGain, microphoneGain: microphoneGain, reduceBleed: reduceBleed)
+            let outcome = try MixdownCoordinator().mix(systemTrackURL: systemSummary.url, microphoneTrackURL: microphoneSummary.url, outputURL: mixURL, systemGain: systemGain, microphoneGain: microphoneGain, reduceBleed: reduceBleed, systemStartOffset: offsets.system, microphoneStartOffset: offsets.microphone)
             if let reduction = outcome.bleedReduction, !quiet {
                 print(reduction.summary)
+            }
+            if let warning = outcome.clippingWarning {
+                FileHandle.standardError.write(Data((warning + "\n").utf8))
             }
             print("Wrote mix: \(outcome.outputURL.path)")
         } catch {

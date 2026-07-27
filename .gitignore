@@ -15,9 +15,10 @@ DerivedData/
 *~
 *.swp
 
-# Recorded output and mixdowns
+# Recorded output, mixdowns, and their alignment sidecars
 *.caf
 *.m4a
+*-tracks.json
 
 # Generated pull request text
 PR.md

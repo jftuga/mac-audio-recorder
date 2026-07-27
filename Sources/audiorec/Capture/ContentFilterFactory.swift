@@ -49,7 +49,8 @@ struct ContentFilterFactory {
         var matched: [SCRunningApplication] = []
         var missing: [String] = []
         for identifier in targetBundleIdentifiers {
-            let matches = content.applications.filter { $0.bundleIdentifier.lowercased() == identifier.lowercased() }
+            let wanted = identifier.lowercased()
+            let matches = content.applications.filter { $0.bundleIdentifier.lowercased() == wanted }
             if matches.isEmpty {
                 missing.append(identifier)
             } else {
