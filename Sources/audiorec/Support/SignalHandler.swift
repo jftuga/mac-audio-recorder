@@ -13,6 +13,9 @@ import Foundation
 /// dropping the last reference cancels the underlying sources.
 final class SignalHandler {
 
+    /// The signal numbers being observed, kept so their disposition can be restored.
+    private let signals: [Int32]
+
     /// The live dispatch sources, retained so they keep firing.
     private let sources: [DispatchSourceSignal]
 
@@ -31,13 +34,21 @@ final class SignalHandler {
             source.resume()
             installed.append(source)
         }
+        self.signals = signals
         sources = installed
     }
 
-    /// Stops observing all signals installed by this handler.
+    /// Stops observing all signals and restores their default disposition.
+    ///
+    /// Restoring SIG_DFL matters as much as cancelling the sources: leaving the
+    /// disposition at SIG_IGN would make the process unkillable by Ctrl-C for
+    /// the rest of its life, so a long post-capture step could not be aborted.
     func cancel() {
         for source in sources {
             source.cancel()
+        }
+        for signalNumber in signals {
+            signal(signalNumber, SIG_DFL)
         }
     }
 }

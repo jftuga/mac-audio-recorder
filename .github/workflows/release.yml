@@ -27,6 +27,16 @@ jobs:
       - name: Verify binary
         run: ${BIN_PATH} --version
 
+      - name: Check version matches tag
+        if: github.ref_type == 'tag'
+        run: |
+          BINARY_VERSION="$(${BIN_PATH} --version | head -1)"
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$BINARY_VERSION" != "$TAG_VERSION" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match the built version ${BINARY_VERSION}; update AppVersion.swift and Resources/Info.plist" >&2
+            exit 1
+          fi
+
       - name: Get version
         id: version
         run: |
@@ -64,27 +74,27 @@ jobs:
           URL="https://github.com/jftuga/${APP_NAME}/releases/download/${GITHUB_REF_NAME}/${TARBALL}"
 
           FORMULA=$(cat <<EOFORMULA
-          # typed: false
+          # typed: true
           # frozen_string_literal: true
 
+          # Homebrew formula for the audiorec command-line recorder.
           class MacAudioRecorder < Formula
-            desc "Swift CLI that records macOS system audio and microphone to separate or combined tracks"
+            desc "Record macOS system audio and microphone to separate tracks"
             homepage "https://github.com/jftuga/${APP_NAME}"
+            url "${URL}"
             version "${VERSION}"
+            sha256 "${SHA256}"
+            license "MIT"
 
-            on_macos do
-              if Hardware::CPU.arm?
-                url "${URL}"
-                sha256 "${SHA256}"
+            depends_on arch: :arm64
+            depends_on macos: :sequoia
 
-                define_method(:install) do
-                  bin.install "${BIN_NAME}"
-                end
-              end
+            def install
+              bin.install "${BIN_NAME}"
             end
 
             test do
-              system "#{bin}/${BIN_NAME} --version"
+              assert_match version.to_s, shell_output("#{bin}/${BIN_NAME} --version")
             end
           end
           EOFORMULA
@@ -93,8 +103,10 @@ jobs:
           # Remove leading whitespace from heredoc
           FORMULA=$(echo "$FORMULA" | sed 's/^          //')
 
-          # Push formula to homebrew-tap repo
-          ENCODED=$(echo -n "$FORMULA" | base64)
+          # Push formula to homebrew-tap repo. printf adds the trailing newline
+          # that command substitution stripped; without it "brew style" reports
+          # a missing final newline.
+          ENCODED=$(printf '%s\n' "$FORMULA" | base64)
 
           # Check if file already exists to get its SHA (needed for updates)
           EXISTING_SHA=$(curl -s -H "Authorization: token ${HOMEBREW_TOKEN}" \

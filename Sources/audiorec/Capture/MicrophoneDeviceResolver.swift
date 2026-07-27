@@ -26,9 +26,12 @@ struct MicrophoneDeviceResolver {
 
     /// Lists the microphone input devices currently attached to the system.
     ///
+    /// The `.microphone` device type covers built-in and external audio inputs
+    /// alike on macOS 14 and later, so no other type needs listing here.
+    ///
     /// - Returns: Built-in and external microphones, possibly empty.
     static func availableMicrophones() -> [AVCaptureDevice] {
-        let session = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified)
+        let session = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone], mediaType: .audio, position: .unspecified)
         return session.devices
     }
 

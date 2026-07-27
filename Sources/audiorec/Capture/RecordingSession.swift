@@ -60,6 +60,12 @@ final class RecordingSession {
     /// feed back into the recording. Audio formats are not set here; writers
     /// derive them from the buffers that actually arrive.
     ///
+    /// The two audio switches are independent: `captureMicrophone` keeps
+    /// delivering buffers with `capturesAudio` off, which is what makes
+    /// microphone-only capture work. Verified on macOS 26.5; the pairing looks
+    /// wrong enough to invite a well-meaning "fix" that would silently break
+    /// --no-system.
+    ///
     /// - Parameters:
     ///   - capturesSystemAudio: Whether system audio capture is enabled.
     ///   - capturesMicrophone: Whether microphone capture is enabled.
