@@ -40,10 +40,12 @@ sign: strip
 # The version lives in two places that cannot reference each other: the Swift
 # constant in AppVersion.swift and CFBundleShortVersionString in the plist that
 # gets embedded into the binary. Compare them rather than trusting them.
-# --version prints the repository URL on a second line, so take the first only.
+# --version prints "audiorec v<version>" and then the repository URL on a second
+# line, so take the first line only and strip its prefix.
 check-version: build
 	@plist_version=$$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" $(PLIST)); \
 	binary_version=$$($(BINARY) --version | head -1); \
+	binary_version=$${binary_version#audiorec v}; \
 	if [ "$$plist_version" != "$$binary_version" ]; then \
 		echo "version mismatch: $(PLIST) says $$plist_version, $(BINARY) reports $$binary_version" >&2; \
 		exit 1; \

@@ -166,8 +166,7 @@ final class AudioTrackWriter: Sendable {
             AVNumberOfChannelsKey: format.channelCount,
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: !format.isInterleaved
+            AVLinearPCMIsBigEndianKey: false
         ]
     }
 

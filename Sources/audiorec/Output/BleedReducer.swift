@@ -305,7 +305,7 @@ struct BleedReducer {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: maximumFrames) else {
             throw BleedReductionError.bufferAllocationFailed
         }
-        let outputFile = try AVAudioFile(forWriting: outputURL, settings: format.settings)
+        let outputFile = try AVAudioFile(forWriting: outputURL, settings: file.fileFormat.settings)
         var ramp = [Float](repeating: 0, count: Int(maximumFrames))
         var previousGain: Float = 1
         var previousBoundary: AVAudioFramePosition = 0
