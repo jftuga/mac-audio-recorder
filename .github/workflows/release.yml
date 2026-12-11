@@ -31,6 +31,7 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           BINARY_VERSION="$(${BIN_PATH} --version | head -1)"
+          BINARY_VERSION="${BINARY_VERSION#audiorec v}"
           TAG_VERSION="${GITHUB_REF_NAME#v}"
           if [ "$BINARY_VERSION" != "$TAG_VERSION" ]; then
             echo "tag ${GITHUB_REF_NAME} does not match the built version ${BINARY_VERSION}; update AppVersion.swift and Resources/Info.plist" >&2

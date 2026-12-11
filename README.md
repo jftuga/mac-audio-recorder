@@ -45,7 +45,7 @@ If a prompt was previously denied, macOS will not prompt again; flip the toggle 
 
 ## Usage
 
-`audiorec --help` lists the subcommands, and each takes `--help` of its own. `audiorec --version` prints the version followed by this repository's URL, so a binary found without context can be traced back to its source.
+`audiorec --help` lists the subcommands, and each takes `--help` of its own. `audiorec --version` prints the tool name and version (`audiorec v<version>`) followed by this repository's URL, so a binary found without context can be traced back to its source.
 
 ### audiorec record
 

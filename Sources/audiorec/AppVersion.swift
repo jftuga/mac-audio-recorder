@@ -8,15 +8,15 @@
 /// The tool's released version and where it came from.
 enum AppVersion {
 
-    /// Semantic version, the first line of "audiorec --version".
-    static let current = "1.1.0"
+    /// Semantic version, shown as "audiorec v<version>" on the first line of "audiorec --version".
+    static let current = "1.1.1"
 
     /// Home of the source, printed under the version so a stray binary can be traced back.
     static let repositoryURL = "https://github.com/jftuga/mac-audio-recorder"
 
-    /// What "audiorec --version" prints: the version, then the repository URL.
+    /// What "audiorec --version" prints: the tool name and version, then the repository URL.
     ///
     /// Anything comparing the version programmatically must read the first line
-    /// only; the Makefile and release workflow both do.
-    static let versionBanner = "\(current)\n\(repositoryURL)"
+    /// only and strip the "audiorec v" prefix; the Makefile and release workflow both do.
+    static let versionBanner = "audiorec v\(current)\n\(repositoryURL)"
 }
