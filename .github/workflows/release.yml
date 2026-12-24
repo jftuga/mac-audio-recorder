@@ -21,6 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Test
+        run: make test
+
       - name: Build
         run: make
 
